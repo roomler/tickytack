@@ -19,9 +19,9 @@ names, identifiers and file names out of this file.
 
 ## Deployment
 
-Deployment configuration lives in sibling repo `../tickytack-deploy/` (GitHub: `gjovanov/tickytack-deploy`). Kustomize manifests under `k8s/base/` + `k8s/overlays/prod/`. NodePort 30031.
+Deployment configuration lives in sibling repo `../tickytack-deploy/` (GitHub: `roomler/tickytack-deploy`). Kustomize manifests under `k8s/base/` + `k8s/overlays/prod/`. NodePort 30031.
 
-**GitOps**: ArgoCD at [argocd.roomler.ai](https://argocd.roomler.ai) reconciles the `tickytack` Application from `github.com/gjovanov/tickytack-deploy` path `k8s/overlays/prod`.
+**GitOps**: ArgoCD at [argocd.roomler.ai](https://argocd.roomler.ai) reconciles the `tickytack` Application from `github.com/roomler/tickytack-deploy` path `k8s/overlays/prod`.
 
 > Verified against the live cluster on 2026-08-30: `targetRevision` is **`master`**,
 > not `gitops-pilot`, and the sync policy is **automated** (`prune: true`,

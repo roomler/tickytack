@@ -1,5 +1,7 @@
 # TickyTack
 
+> **Moved.** Until 2026-12-08 this repository was `github.com/gjovanov/tickytack`. It is now `github.com/roomler/tickytack`. Old links, clones and API paths redirect; new ones should name `roomler/tickytack`.
+
 Full-stack time tracking and project management application with weekly calendar view, multi-tenant organization support, and Excel/PDF export with formula-based calculations.
 
 <a href="tickytack-intro.mp4">
