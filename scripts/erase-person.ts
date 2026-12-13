@@ -11,7 +11,7 @@
  *   … --leave-billed    erase even where an org Stripe still bills is left without an active member
  *
  * In production, in the app pod (never in mongodb-0), which has `MONGODB_URI`; back up first
- * (CLAUDE.md, "Database access"):
+ * (docs/deployment.md, "Database access"):
  *
  *   kubectl -n tickytack exec deploy/tickytack -- sh -c 'cd /app && bun run scripts/erase-person.ts <email>'
  *
