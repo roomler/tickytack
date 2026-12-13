@@ -127,9 +127,11 @@ The Elysia server uses `@elysiajs/static` to serve the built Vue SPA alongside t
 
 ## Production on Kubernetes
 
-Deployment configuration lives in sibling repo `../tickytack-deploy/` (GitHub: `roomler/tickytack-deploy`). Kustomize manifests under `k8s/base/` + `k8s/overlays/prod/`. NodePort 30031.
+Deployment configuration lives in sibling repo `../tickytack-deploy/` (GitHub: `roomler/tickytack-deploy`). Kustomize manifests under `k8s/base/` + `k8s/overlays/prod/`, behind a NodePort.
 
-**GitOps**: ArgoCD at [argocd.roomler.ai](https://argocd.roomler.ai) reconciles the `tickytack` Application from `github.com/roomler/tickytack-deploy` path `k8s/overlays/prod`.
+The concrete names of the cluster (its nodes, zones and NodePort, the registry's and ArgoCD's hosts, the other applications it runs) and of the operations host are kept out of this public repository, in the operator's notes. Below, `<registry>` stands for the registry's host, and "the operations host" for the machine that holds the checkouts of both repositories, builds the images and runs the backups.
+
+**GitOps**: ArgoCD reconciles the `tickytack` Application from `github.com/roomler/tickytack-deploy` path `k8s/overlays/prod`.
 
 > Verified against the live cluster on 2026-08-30: `targetRevision` is **`master`**,
 > not `gitops-pilot`, and the sync policy is **automated** (`prune: true`,
@@ -138,7 +140,7 @@ Deployment configuration lives in sibling repo `../tickytack-deploy/` (GitHub: `
 > is *missing the tier-policy patches below* — merging it into `master` would
 > silently drop the `tier=high-performance` nodeAffinity.
 
-**Image source**: `registry.roomler.ai/tickytack:<tag>`, `imagePullPolicy: IfNotPresent`. Pull secret `regcred` in the `tickytack` namespace.
+**Image source**: `<registry>/tickytack:<tag>`, `imagePullPolicy: IfNotPresent`. Pull secret `regcred` in the `tickytack` namespace.
 
 The Dockerfile uses `bun install --linker hoisted` in the builder stage so all deps materialize directly under `/app/node_modules/<pkg>` and the final-stage `COPY` picks everything up. Without `--linker hoisted`, Bun's default isolated install creates symlinks into `/root/.bun/install/cache/`, which isn't copied to the final stage — leading to `ENOENT elysia` at runtime.
 
@@ -162,10 +164,10 @@ and so, at 21:01Z, did a `mongodump` run there, after seven had gone through tha
 memory and the right `MONGODB_URI`:
 `kubectl -n tickytack exec -i deploy/tickytack -- sh -c 'cd /app && bun run scripts/<x>.ts'`
 (one-off code: pipe it in and `bun -e`). Data migrations ship in `scripts/` (copied into the
-image) and are dry runs unless given `--execute`. Back up first, on mars:
-`bash ~/tickytack-deploy/scripts/backup/backup.sh --label pre-<what>`. It runs mongodump on mars,
+image) and are dry runs unless given `--execute`. Back up first, on the operations host:
+`bash ~/tickytack-deploy/scripts/backup/backup.sh --label pre-<what>`. It runs mongodump there,
 in a throwaway `mongo:7` container through a port-forward, and the dump joins the nightly
-rotation and the encrypted offsite copy. Backups live on mars in `~/backups/tickytack/`: see
+rotation and the encrypted offsite copy. Backups live on that host in `~/backups/tickytack/`: see
 docs/deployment.md, "Backups and restore".
 A person's request to erase their data (privacy@) is `scripts/erase-person.ts`, run the same way:
 see docs/deployment.md, "Erasing a person on request".
@@ -173,25 +175,26 @@ see docs/deployment.md, "Erasing a person on request".
 ### Deployment Workflow
 
 ```bash
-ssh mars
-cd /home/gjovanov/tickytack && git checkout master && git pull --ff-only
+ssh <operations host>
+REGISTRY=<registry>   # the registry's host, from the operator's notes
+cd ~/tickytack && git checkout master && git pull --ff-only
 git status --short && git log --oneline -1    # clean, and the commit you mean to ship: a pull
                                                # refused over a local edit leaves the old code
 rm -rf node_modules packages/*/node_modules   # see the build-context note above
 
-docker build -t registry.roomler.ai/tickytack:build-$$ .
-TAG="v$(date +%Y%m%d)-$(docker images -q registry.roomler.ai/tickytack:build-$$ | head -c 12)"
+docker build -t $REGISTRY/tickytack:build-$$ .
+TAG="v$(date +%Y%m%d)-$(docker images -q $REGISTRY/tickytack:build-$$ | head -c 12)"
 
 # smoke-test the image before pushing — catches the ENOENT-elysia crash-loop
-docker run --rm --entrypoint sh registry.roomler.ai/tickytack:build-$$ -c 'ls -d /app/node_modules/elysia'
+docker run --rm --entrypoint sh $REGISTRY/tickytack:build-$$ -c 'ls -d /app/node_modules/elysia'
 
-docker tag registry.roomler.ai/tickytack:build-$$ registry.roomler.ai/tickytack:$TAG
-docker tag registry.roomler.ai/tickytack:build-$$ registry.roomler.ai/tickytack:latest
-docker push registry.roomler.ai/tickytack:$TAG
-docker push registry.roomler.ai/tickytack:latest
+docker tag $REGISTRY/tickytack:build-$$ $REGISTRY/tickytack:$TAG
+docker tag $REGISTRY/tickytack:build-$$ $REGISTRY/tickytack:latest
+docker push $REGISTRY/tickytack:$TAG
+docker push $REGISTRY/tickytack:latest
 
 # master is the branch ArgoCD tracks — NOT gitops-pilot
-cd /home/gjovanov/tickytack-deploy && git checkout master && git pull --ff-only
+cd ~/tickytack-deploy && git checkout master && git pull --ff-only
 sed -i "s|^\( *\)newTag:.*|\1newTag: $TAG|" k8s/overlays/prod/kustomization.yaml
 git diff --stat                                    # expect exactly 1 line changed
 grep -c high-performance k8s/overlays/prod/kustomization.yaml   # tier policy intact
@@ -207,22 +210,24 @@ curl -sI https://tickytack.app/
 
 ### K8s deployment placement
 
-Cluster has three zones via `topology.kubernetes.io/zone`: `mars`,
-`zeus`, `jupiter` (one master + one worker VM per bare-metal host).
-Apps are split by tier (added 2026-05-01 after a mars-host overload
-incident):
+Cluster has three zones via `topology.kubernetes.io/zone` (one master
+and one worker VM per bare-metal host). Apps are split by tier (added
+2026-05-01 after one host was overloaded):
 
-  - `tier=high-performance` (zeus + jupiter workers): this app, plus
-    roomler / roomler-ai / oxmux / lgr / purestat / tickytack / clawui
-    (when migrated to K8s).
-  - `tier=utility` (mars worker): bauleiter, regal, monitoring stack,
-    docker registry, image builds.
+  - `tier=high-performance` (the workers of two zones): this app, and
+    most of the other applications on the cluster.
+  - `tier=utility` (the worker of the third zone): two other
+    applications, the monitoring stack, the docker registry and image
+    builds.
+
+Which zone holds which tier, and which applications share the cluster,
+is in the operator's notes.
 
 Enforced via a Kustomize patch in `tickytack-deploy/k8s/overlays/prod/
 kustomization.yaml` that puts a required `nodeAffinity` on every
 Deployment + StatefulSet. Hostname pins in `base/` are retained where
 the StatefulSet PVC uses node-local storage; the tier requirement is
-an *additional* constraint — both must match.
+an *additional* constraint, and both must match.
 
 ## Erasing a person on request
 
@@ -235,7 +240,7 @@ once (`POST /facebook/data-deletion`).
 In production, run it in the app pod, never in `mongodb-0`, and back up first:
 
 ```bash
-# On mars: a dump that joins the rotation (see "Backups and restore").
+# On the operations host: a dump that joins the rotation (see "Backups and restore").
 bash ~/tickytack-deploy/scripts/backup/backup.sh --label pre-erasure
 # What would go: the account, each membership with what happens to its org, sessions, emails.
 kubectl -n tickytack exec deploy/tickytack -- sh -c 'cd /app && bun run scripts/erase-person.ts someone@example.com'
@@ -259,19 +264,19 @@ rotated out (35 days at most); should one be restored, the API erases them again
 
 ## Backups and restore
 
-On mars, from its crontab, with the scripts in `tickytack-deploy/scripts/backup/` (its README has
+On the operations host, from its crontab, with the scripts in `tickytack-deploy/scripts/backup/` (its README has
 the detail):
 
 - **02:40 nightly**: `backup.sh` dumps the `tickytack` database to `~/backups/tickytack/` with a
-  manifest (size, sha256, every collection's count). mongodump runs on mars in a throwaway
+  manifest (size, sha256, every collection's count). mongodump runs on that host in a throwaway
   `mongo:7` container through a port-forward, never in `mongodb-0`. Every dump is kept 14 days,
   one taken on a Sunday (UTC) 35 days, and the newest always. That is what the Privacy Policy
   says (section 6). Dumps taken before a deploy or a data change (`--label pre-<what>`) are
   rotated the same way.
-- **Offsite**: each dump and manifest is encrypted with `age` (LGR's recipient: the private key is
-  not on mars) and copied to Google Drive, `gdrive:TickyTack/Backups`, which keeps the same
+- **Offsite**: each dump and manifest is encrypted with `age` (to a recipient whose private key is
+  not on that host) and copied to a folder on Google Drive, which keeps the same
   rotation and deletes past Drive's bin.
-- **Sundays 04:50**: `restore-test.sh` restores the newest dump into a throwaway `mongo:7` on mars,
+- **Sundays 04:50**: `restore-test.sh` restores the newest dump into a throwaway `mongo:7` on that host,
   compares every collection's count with the manifest, and downloads the offsite copies to compare
   them byte for byte.
 - **Status**: `~/backups/tickytack/status/backup.json` and `restore-test.json` (the last run of each);
@@ -300,7 +305,7 @@ real send is refused with 403, while a sandbox-mode send still answers 200.
 The key is `SENDGRID_API_KEY` in `tickytack-secret`, sealed in tickytack-deploy's
 `k8s/base/sealed/sealed-tickytack-secret.yaml`. To replace it:
 
-1. Create a key with the Mail Send scope only, and get it onto mars as a file (mode 600), never
+1. Create a key with the Mail Send scope only, and get it onto the operations host as a file (mode 600), never
    on a command line or in a log.
 2. Check it with a `mail/send` in sandbox mode (`mail_settings.sandbox_mode.enable: true`), which
    delivers nothing: 200 means SendGrid takes the key. It does not check the sender.

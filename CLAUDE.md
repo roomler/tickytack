@@ -19,15 +19,15 @@ They carry client-identifying detail and must never be committed here.
 Clone that repo beside this one and expose it at `.claude/skills/` (a junction or
 symlink is fine); the path is gitignored here. Two of its scripts import this
 repo's `parseTimesheetXLSX` from `packages/reporting/excel/` to verify staged
-files before import — set `TT_REPO` if this checkout is not at
-`C:\dev\gjovanov\tickytack`.
+files before import: set `TT_REPO` if this checkout is not where those
+scripts expect it (their default is in that repo).
 
 **Do not commit anything under `.claude/skills/` to this repo**, and keep client
 names, identifiers and file names out of this file.
 
 ## Production: what binds every change
 
-- **Nothing but mongod runs inside `mongodb-0`**: its 512Mi limit holds mongod alone, and a `mongosh` or `mongodump` there has OOM-killed it. Run scripts in the app pod (`deploy/tickytack`). Back up first, on mars: `bash ~/tickytack-deploy/scripts/backup/backup.sh --label pre-<what>`.
+- **Nothing but mongod runs inside `mongodb-0`**: its 512Mi limit holds mongod alone, and a `mongosh` or `mongodump` there has OOM-killed it. Run scripts in the app pod (`deploy/tickytack`). Back up first, on the operations host (its name is in the operator's notes): `bash ~/tickytack-deploy/scripts/backup/backup.sh --label pre-<what>`.
 - **A data migration ships in `scripts/` (copied into the image) and is a dry run unless given `--execute`.** Of the repository's scripts, only `scripts/` reaches the pod.
 - **ArgoCD deploys `master` of `roomler/tickytack-deploy`, with automated sync**: bumping `newTag` there and pushing ships an image already pushed. Never merge `gitops-pilot` into `master`: it is stale and would silently drop the `tier=high-performance` nodeAffinity.
 - **Every Deployment and StatefulSet keeps the required `tier=high-performance` nodeAffinity** of the prod overlay (apps were split by tier on 2026-05-01, after a host overload). Hostname pins in `base/` stay where a PVC uses node-local storage; the tier requirement is an additional constraint, and both must match.
